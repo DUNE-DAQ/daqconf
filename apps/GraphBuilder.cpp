@@ -145,22 +145,22 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
 
     if (classname.find("Application") != std::string::npos) { // DFApplication, ReadoutApplication, etc.
       for (const auto& appobj : objects_of_class) {
+	try {
 
-        auto daqapp = m_confdb->get<dunedaq::appmodel::SmartDaqApplication>(appobj.UID());
+	  auto daqapp = m_confdb->get<dunedaq::appmodel::SmartDaqApplication>(appobj.UID());
+	  assert(daqapp);
 
-        if (daqapp) {
+	  auto res = daqapp->cast<dunedaq::confmodel::ExcludableEntity>();
 
-          auto res = daqapp->cast<dunedaq::confmodel::ExcludableEntity>();
-
-          if (res && res->is_excluded(*m_session)) {
-            m_ignored_application_uids.push_back(appobj.UID());
-            TLOG() << "Skipping excluded application " << appobj.UID() << "@" << daqapp->class_name();
-            continue;
-          }
-        } else {
-          TLOG(TLVL_DEBUG) << "Skipping non-SmartDaqApplication " << appobj.UID() << "@" << appobj.class_name();
-          m_ignored_application_uids.push_back(appobj.UID());
-        }
+	  if (res && res->is_excluded(*m_session)) {
+	    m_ignored_application_uids.push_back(appobj.UID());
+	    TLOG() << "Skipping excluded application " << appobj.UID() << "@" << daqapp->class_name();
+	    continue;
+	  }
+	} catch (const dunedaq::conffwk::NotFound& ) {
+	  TLOG(TLVL_DEBUG) << "Skipping non-SmartDaqApplication " << appobj.UID() << "@" << appobj.class_name();
+	  m_ignored_application_uids.push_back(appobj.UID());
+	}
       }
     }
   }
