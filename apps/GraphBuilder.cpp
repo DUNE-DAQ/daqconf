@@ -387,7 +387,7 @@ void
 GraphBuilder::find_objects_and_connections(const ConfigObject& object)
 {
 
-  EnhancedObject starting_object{ object, get_object_kind(object.class_name()) };
+  EnhancedObject starting_object{ object, get_object_kind(object.UID()) };
 
   // If we've got a session or a segment, look at its OKS-relations,
   // and recursively process those relation objects which are on the
@@ -566,7 +566,7 @@ GraphBuilder::construct_graph(std::string root_obj_uid)
 
   const std::string& root_obj_class_name = *class_names_view.begin();
 
-  m_root_object_kind = get_object_kind(root_obj_class_name);
+  m_root_object_kind = get_object_kind(root_obj_uid);
 
   calculate_graph(root_obj_uid);
 
@@ -859,25 +859,54 @@ GraphBuilder::write_graph(const std::string& outputfilename) const
   }
 }
 
-constexpr GraphBuilder::ObjectKind
-get_object_kind(const std::string& class_name)
+[[nodiscard]] GraphBuilder::ObjectKind
+GraphBuilder::get_object_kind(const std::string& object_name) const
 {
 
   using ObjectKind = GraphBuilder::ObjectKind;
 
-  ObjectKind kind = ObjectKind::kSession;
+  try {
+    auto obj { m_confdb->get<dunedaq::confmodel::Session>(object_name) };
 
-  if (class_name.find("Session") != std::string::npos) {
-    kind = ObjectKind::kSession;
-  } else if (class_name.find("Segment") != std::string::npos) {
-    kind = ObjectKind::kSegment;
-  } else if (class_name.find("Application") != std::string::npos) {
-    kind = ObjectKind::kApplication;
-  } else {
-    kind = ObjectKind::kModule;
+    if (obj) {
+      std::cout << object_name << " found to be a Session" << std::endl;
+      return ObjectKind::kSession;
+    }
+  } catch (...) {
   }
 
-  return kind;
+  try {
+    auto obj { m_confdb->get<dunedaq::confmodel::Segment>(object_name) };
+
+    if (obj) {
+      std::cout << object_name << " found to be a Segment" << std::endl;
+      return ObjectKind::kSegment;
+    }
+  } catch (...) {
+  }
+
+  try {
+    auto obj { m_confdb->get<dunedaq::confmodel::Application>(object_name) };
+
+    if (obj) {
+      std::cout << object_name << " found to be an Application" << std::endl;
+      return ObjectKind::kApplication;
+    }
+  } catch (...) {
+  }
+
+  try {
+    auto obj { m_confdb->get<dunedaq::confmodel::DaqModule>(object_name) };
+
+    if (obj) {
+      std::cout << object_name << " found to be a DaqModule" << std::endl;
+      return ObjectKind::kModule;
+    }
+  } catch (...) {
+  }
+
+  throw daqconf::GeneralGraphToolError(
+				       ERS_HERE, "Object \"" + std::string(object_name) + "\" of unsupported class type passed to get_object_kind");
 }
 
 } // namespace appmodel

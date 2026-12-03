@@ -134,6 +134,8 @@ private:
   void find_objects_and_connections(const ConfigObject& object);
   void calculate_network_connections();
 
+  [[nodiscard]] ObjectKind get_object_kind(const std::string& object_name) const;
+
   const std::string m_oksfilename;
   dunedaq::conffwk::Configuration* m_confdb;
 
@@ -155,9 +157,6 @@ private:
   std::vector<ConfigObject> m_all_objects;
   std::vector<ConfigObject> m_candidate_objects;
 };
-
-[[nodiscard]] constexpr GraphBuilder::ObjectKind
-get_object_kind(const std::string& class_name);
 
 } // namespace daqconf
 
