@@ -147,7 +147,7 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
       for (const auto& appobj : objects_of_class) {
         try {
 
-          auto daqapp = m_confdb->get<dunedaq::appmodel::SmartDaqApplication>(appobj.UID());
+          auto daqapp = m_confdb->get<dunedaq::confmodel::Application>(appobj.UID());
           assert(daqapp);
 
           auto res = daqapp->cast<dunedaq::confmodel::ExcludableEntity>();
@@ -158,7 +158,7 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
             continue;
           }
         } catch (const dunedaq::conffwk::NotFound&) {
-          TLOG(TLVL_DEBUG) << "Skipping non-SmartDaqApplication " << appobj.UID() << "@" << appobj.class_name();
+          TLOG(TLVL_DEBUG) << "Skipping non-Application-derived object " << appobj.UID() << "@" << appobj.class_name();
           m_ignored_application_uids.push_back(appobj.UID());
         }
       }
@@ -418,14 +418,47 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
       throw exc;
     }
 
-    auto daqapp = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
-    if (daqapp) {
-      auto local_session = const_cast<dunedaq::confmodel::Session*>( // NOLINT
-        local_database->get<dunedaq::confmodel::Session>(m_session_name));
+    std::vector<const dunedaq::confmodel::DaqModule*> modules;
 
-      auto helper = std::make_shared<dunedaq::appmodel::ConfigurationHelper>(local_session);
-      daqapp->generate_modules(helper);
-      auto modules = daqapp->get_modules();
+    bool is_SmartDaqApplication { false };
+    bool is_DaqApplication { false };
+
+    try {
+      auto possible_app = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
+      is_SmartDaqApplication = true;
+
+    } catch (const dunedaq::conffwk::NotFound&) {
+    }
+
+    if (!is_SmartDaqApplication) {
+      try {
+	auto possible_app = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
+	is_DaqApplication = true;
+
+      } catch (const dunedaq::conffwk::NotFound&) {
+      }
+    }
+
+    if (is_SmartDaqApplication) {
+
+      auto daqapp = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
+
+      if (daqapp) {
+	auto local_session = const_cast<dunedaq::confmodel::Session*>( // NOLINT
+								      local_database->get<dunedaq::confmodel::Session>(m_session_name));
+
+	auto helper = std::make_shared<dunedaq::appmodel::ConfigurationHelper>(local_session);
+	daqapp->generate_modules(helper);
+	modules = daqapp->get_modules();
+      }
+    } else if (is_DaqApplication) {
+
+      auto daqapp = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
+
+      if (daqapp) {
+	modules = daqapp->get_modules();
+      }
+    }
 
       std::vector<std::string> allowed_conns{};
 
@@ -502,7 +535,6 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
           starting_object.child_object_names.push_back(module->UID());
         }
       }
-    }
   }
 
   assert(!m_objects_for_graph.contains(object.UID()));
@@ -839,11 +871,8 @@ get_object_kind(const std::string& class_name)
     kind = ObjectKind::kSegment;
   } else if (class_name.find("Application") != std::string::npos) {
     kind = ObjectKind::kApplication;
-  } else if (class_name.find("Module") != std::string::npos) {
-    kind = ObjectKind::kModule;
   } else {
-    throw daqconf::GeneralGraphToolError(
-      ERS_HERE, "Unsupported class type \"" + std::string(class_name) + "\"passed to get_object_kind");
+    kind = ObjectKind::kModule;
   }
 
   return kind;
