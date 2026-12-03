@@ -134,7 +134,7 @@ private:
   void find_objects_and_connections(const ConfigObject& object);
   void calculate_network_connections();
 
-  [[nodiscard]] ObjectKind get_object_kind(const std::string& object_name) const;
+  [[nodiscard]] ObjectKind get_object_kind(const std::string& object_name, const std::string& object_class_name) const;
 
   const std::string m_oksfilename;
   dunedaq::conffwk::Configuration* m_confdb;
