@@ -152,7 +152,8 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
 
           auto res = daqapp->cast<dunedaq::confmodel::ExcludableEntity>();
 
-          if (res && res->is_excluded(*m_session)) {
+          if ((res && res->is_excluded(*m_session)) ||
+	      classname.find("RCApplication") != std::string::npos) {
             m_ignored_application_uids.push_back(appobj.UID());
             TLOG() << "Skipping excluded application " << appobj.UID() << "@" << daqapp->class_name();
             continue;
@@ -433,6 +434,7 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
     if (!is_SmartDaqApplication) {
       try {
 	auto possible_app = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
+
 	is_DaqApplication = true;
 
       } catch (const dunedaq::conffwk::NotFound&) {
