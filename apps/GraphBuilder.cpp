@@ -42,11 +42,13 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <ranges>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace daqconf {
@@ -67,9 +69,9 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
 
   try {
     m_confdb = new dunedaq::conffwk::Configuration("oksconflibs:" + m_oksfilename);
-  } catch (dunedaq::conffwk::Generic& exc) {
+  } catch (const dunedaq::conffwk::Generic& exc) {
     TLOG() << "Failed to load OKS database: " << exc << "\n";
-    throw exc;
+    throw;
   }
 
   // Get the session in the database
@@ -326,8 +328,6 @@ GraphBuilder::calculate_network_connections()
   for (auto& incoming_conn : incoming_unmatched) {
 
     EnhancedObject external_obj{ ConfigObject{}, ObjectKind::kIncomingExternal };
-    const std::string incoming_vertex_name = incoming_conn;
-
     // Find the connections appropriate to the granularity level of this graph
     for (auto& receiving_object_name : m_incoming_connections[incoming_conn]) {
 
@@ -346,7 +346,7 @@ GraphBuilder::calculate_network_connections()
       }
     }
 
-    m_objects_for_graph.insert({ incoming_vertex_name, external_obj });
+    m_objects_for_graph.insert({ incoming_conn, external_obj });
   }
 
   auto outgoing_unmatched =
@@ -357,7 +357,6 @@ GraphBuilder::calculate_network_connections()
   for (auto& outgoing_conn : outgoing_unmatched) {
 
     EnhancedObject external_obj{ ConfigObject{}, ObjectKind::kOutgoingExternal };
-    const std::string outgoing_vertex_name = outgoing_conn;
 
     // Find the connections appropriate to the granularity level of this graph
     for (auto& sending_object_name : m_outgoing_connections[outgoing_conn]) {
@@ -369,19 +368,19 @@ GraphBuilder::calculate_network_connections()
       if (std::ranges::find(included_classes, "Module") != included_classes.end()) {
         if (m_objects_for_graph.at(sending_object_name).kind == ObjectKind::kModule) {
           m_objects_for_graph.at(sending_object_name)
-            .receiving_object_infos.push_back({ outgoing_conn, outgoing_vertex_name });
+            .receiving_object_infos.push_back({ outgoing_conn, outgoing_conn });
         }
       } else if (std::ranges::find(included_classes, "Application") != included_classes.end()) {
         if (m_objects_for_graph.at(sending_object_name).kind == ObjectKind::kApplication) {
           m_objects_for_graph.at(sending_object_name)
-            .receiving_object_infos.push_back({ outgoing_conn, outgoing_vertex_name });
+            .receiving_object_infos.push_back({ outgoing_conn, outgoing_conn });
         }
       }
     }
 
-    m_objects_for_graph.insert({ outgoing_vertex_name, external_obj });
+    m_objects_for_graph.insert({ outgoing_conn, external_obj });
   }
-}
+} // NOLINT(readability/fn_size)
 
 void
 GraphBuilder::find_objects_and_connections(const ConfigObject& object)
@@ -414,9 +413,9 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
 
     try {
       local_database = new dunedaq::conffwk::Configuration("oksconflibs:" + m_oksfilename);
-    } catch (dunedaq::conffwk::Generic& exc) {
+    } catch (const dunedaq::conffwk::Generic& exc) {
       TLOG() << "Failed to load OKS database: " << exc << "\n";
-      throw exc;
+      throw; 
     }
 
     std::vector<const dunedaq::confmodel::DaqModule*> modules;
@@ -426,7 +425,9 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
 
     try {
       auto possible_app = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
-      is_SmartDaqApplication = true;
+      if (possible_app) {
+	is_SmartDaqApplication = true;
+      }
 
     } catch (const dunedaq::conffwk::NotFound&) {
     }
@@ -435,7 +436,9 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
       try {
 	auto possible_app = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
 
-	is_DaqApplication = true;
+	if (possible_app) {
+	  is_DaqApplication = true;
+	}
 
       } catch (const dunedaq::conffwk::NotFound&) {
       }
@@ -542,7 +545,8 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
   assert(!m_objects_for_graph.contains(object.UID()));
 
   m_objects_for_graph.insert({ object.UID(), starting_object });
-}
+
+}  // NOLINT(readability/fn_size)
 
 void
 GraphBuilder::construct_graph(std::string root_obj_uid)
@@ -614,8 +618,7 @@ GraphBuilder::construct_graph(std::string root_obj_uid)
       boost::add_edge(possible_sender_object.vertex_in_graph,
                       m_objects_for_graph.at(receiver_info.receiver_label).vertex_in_graph,
                       { receiver_info.connection_name },
-                      m_graph)
-        .first;
+                      m_graph);
     }
   }
 }
@@ -857,7 +860,7 @@ GraphBuilder::write_graph(const std::string& outputfilename) const
     errmsg << "Unable to open requested file \"" << outputfilename << "\" for writing";
     throw daqconf::GeneralGraphToolError(ERS_HERE, errmsg.str());
   }
-}
+}  // NOLINT(readability/fn_size)
 
 [[nodiscard]] GraphBuilder::ObjectKind
 GraphBuilder::get_object_kind(const std::string& object_name, const std::string& object_class_name) const
@@ -906,4 +909,4 @@ GraphBuilder::get_object_kind(const std::string& object_name, const std::string&
 				       ERS_HERE, "Object \"" + std::string(object_name) + "\" of unsupported class type passed to get_object_kind");
 }
 
-} // namespace appmodel
+} // namespace daqconf

@@ -1,4 +1,4 @@
-/*
+/************************************************************
  * Graph_test.cpp
  *
  *  Created on: 2 September 2024
@@ -14,7 +14,7 @@
  * This is part of the DUNE DAQ Application Framework, copyright 2020.
  * Licensing/copyright details are in the COPYING file that you should have
  * received with this code.
- */
+ ************************************************************/
 
 #define BOOST_TEST_MODULE Graph_test // NOLINT
 
