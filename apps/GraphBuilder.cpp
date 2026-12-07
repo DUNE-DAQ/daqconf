@@ -42,11 +42,13 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <ranges>
 #include <regex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace daqconf {
@@ -67,9 +69,9 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
 
   try {
     m_confdb = new dunedaq::conffwk::Configuration("oksconflibs:" + m_oksfilename);
-  } catch (dunedaq::conffwk::Generic& exc) {
+  } catch (const dunedaq::conffwk::Generic& exc) {
     TLOG() << "Failed to load OKS database: " << exc << "\n";
-    throw exc;
+    throw;
   }
 
   // Get the session in the database
@@ -147,18 +149,18 @@ GraphBuilder::GraphBuilder(const std::string& oksfilename, const std::string& se
       for (const auto& appobj : objects_of_class) {
         try {
 
-          auto daqapp = m_confdb->get<dunedaq::appmodel::SmartDaqApplication>(appobj.UID());
+          auto daqapp = m_confdb->get<dunedaq::confmodel::Application>(appobj.UID());
           assert(daqapp);
 
           auto res = daqapp->cast<dunedaq::confmodel::ExcludableEntity>();
 
-          if (res && res->is_excluded(*m_session)) {
+          if ((res && res->is_excluded(*m_session)) || classname.find("RCApplication") != std::string::npos) {
             m_ignored_application_uids.push_back(appobj.UID());
             TLOG() << "Skipping excluded application " << appobj.UID() << "@" << daqapp->class_name();
             continue;
           }
         } catch (const dunedaq::conffwk::NotFound&) {
-          TLOG(TLVL_DEBUG) << "Skipping non-SmartDaqApplication " << appobj.UID() << "@" << appobj.class_name();
+          TLOG(TLVL_DEBUG) << "Skipping non-Application-derived object " << appobj.UID() << "@" << appobj.class_name();
           m_ignored_application_uids.push_back(appobj.UID());
         }
       }
@@ -325,8 +327,6 @@ GraphBuilder::calculate_network_connections()
   for (auto& incoming_conn : incoming_unmatched) {
 
     EnhancedObject external_obj{ ConfigObject{}, ObjectKind::kIncomingExternal };
-    const std::string incoming_vertex_name = incoming_conn;
-
     // Find the connections appropriate to the granularity level of this graph
     for (auto& receiving_object_name : m_incoming_connections[incoming_conn]) {
 
@@ -345,7 +345,7 @@ GraphBuilder::calculate_network_connections()
       }
     }
 
-    m_objects_for_graph.insert({ incoming_vertex_name, external_obj });
+    m_objects_for_graph.insert({ incoming_conn, external_obj });
   }
 
   auto outgoing_unmatched =
@@ -356,7 +356,6 @@ GraphBuilder::calculate_network_connections()
   for (auto& outgoing_conn : outgoing_unmatched) {
 
     EnhancedObject external_obj{ ConfigObject{}, ObjectKind::kOutgoingExternal };
-    const std::string outgoing_vertex_name = outgoing_conn;
 
     // Find the connections appropriate to the granularity level of this graph
     for (auto& sending_object_name : m_outgoing_connections[outgoing_conn]) {
@@ -368,25 +367,25 @@ GraphBuilder::calculate_network_connections()
       if (std::ranges::find(included_classes, "Module") != included_classes.end()) {
         if (m_objects_for_graph.at(sending_object_name).kind == ObjectKind::kModule) {
           m_objects_for_graph.at(sending_object_name)
-            .receiving_object_infos.push_back({ outgoing_conn, outgoing_vertex_name });
+            .receiving_object_infos.push_back({ outgoing_conn, outgoing_conn });
         }
       } else if (std::ranges::find(included_classes, "Application") != included_classes.end()) {
         if (m_objects_for_graph.at(sending_object_name).kind == ObjectKind::kApplication) {
           m_objects_for_graph.at(sending_object_name)
-            .receiving_object_infos.push_back({ outgoing_conn, outgoing_vertex_name });
+            .receiving_object_infos.push_back({ outgoing_conn, outgoing_conn });
         }
       }
     }
 
-    m_objects_for_graph.insert({ outgoing_vertex_name, external_obj });
+    m_objects_for_graph.insert({ outgoing_conn, external_obj });
   }
-}
+} // NOLINT(readability/fn_size)
 
 void
 GraphBuilder::find_objects_and_connections(const ConfigObject& object)
 {
 
-  EnhancedObject starting_object{ object, get_object_kind(object.class_name()) };
+  EnhancedObject starting_object{ object, get_object_kind(object.UID(), object.class_name()) };
 
   // If we've got a session or a segment, look at its OKS-relations,
   // and recursively process those relation objects which are on the
@@ -413,94 +412,131 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
 
     try {
       local_database = new dunedaq::conffwk::Configuration("oksconflibs:" + m_oksfilename);
-    } catch (dunedaq::conffwk::Generic& exc) {
+    } catch (const dunedaq::conffwk::Generic& exc) {
       TLOG() << "Failed to load OKS database: " << exc << "\n";
-      throw exc;
+      throw;
     }
 
-    auto daqapp = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
-    if (daqapp) {
-      auto local_session = const_cast<dunedaq::confmodel::Session*>( // NOLINT
-        local_database->get<dunedaq::confmodel::Session>(m_session_name));
+    std::vector<const dunedaq::confmodel::DaqModule*> modules;
 
-      auto helper = std::make_shared<dunedaq::appmodel::ConfigurationHelper>(local_session);
-      daqapp->generate_modules(helper);
-      auto modules = daqapp->get_modules();
+    bool is_SmartDaqApplication{ false };
+    bool is_DaqApplication{ false };
 
-      std::vector<std::string> allowed_conns{};
-
-      if (m_root_object_kind == ObjectKind::kSession || m_root_object_kind == ObjectKind::kSegment) {
-        allowed_conns = { "NetworkConnection" };
-      } else if (m_root_object_kind == ObjectKind::kApplication || m_root_object_kind == ObjectKind::kModule) {
-        allowed_conns = { "NetworkConnection", "Queue", "QueueWithSourceId", "DataMoveCallbackConf" };
+    try {
+      auto possible_app = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
+      if (possible_app) {
+        is_SmartDaqApplication = true;
       }
 
-      for (const auto& module : modules) {
+    } catch (const dunedaq::conffwk::NotFound&) {
+    }
 
-        for (auto in : module->get_inputs()) {
+    if (!is_SmartDaqApplication) {
+      try {
+        auto possible_app = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
 
-          // Elsewhere in the code it'll be useful to know if the
-          // connection is a network or a queue, so include the
-          // class name in the std::string key
+        if (possible_app) {
+          is_DaqApplication = true;
+        }
 
-          std::string key = in->config_object().UID() + "@" + in->config_object().class_name();
+      } catch (const dunedaq::conffwk::NotFound&) {
+      }
+    }
 
-          if (in->config_object().class_name() == "NetworkConnection") {
-            auto innc = in->cast<dunedaq::confmodel::NetworkConnection>();
-            key += "@" + innc->get_connection_type();
+    if (is_SmartDaqApplication) {
+
+      auto daqapp = local_database->get<dunedaq::appmodel::SmartDaqApplication>(object.UID());
+
+      if (daqapp) {
+        auto local_session = const_cast<dunedaq::confmodel::Session*>( // NOLINT
+          local_database->get<dunedaq::confmodel::Session>(m_session_name));
+
+        auto helper = std::make_shared<dunedaq::appmodel::ConfigurationHelper>(local_session);
+        daqapp->generate_modules(helper);
+        modules = daqapp->get_modules();
+      }
+    } else if (is_DaqApplication) {
+
+      auto daqapp = local_database->get<dunedaq::confmodel::DaqApplication>(object.UID());
+
+      if (daqapp) {
+        modules = daqapp->get_modules();
+      }
+    }
+
+    std::vector<std::string> allowed_conns{};
+
+    if (m_root_object_kind == ObjectKind::kSession || m_root_object_kind == ObjectKind::kSegment) {
+      allowed_conns = { "NetworkConnection" };
+    } else if (m_root_object_kind == ObjectKind::kApplication || m_root_object_kind == ObjectKind::kModule) {
+      allowed_conns = { "NetworkConnection", "Queue", "QueueWithSourceId", "DataMoveCallbackConf" };
+    }
+
+    for (const auto& module : modules) {
+
+      for (auto in : module->get_inputs()) {
+
+        // Elsewhere in the code it'll be useful to know if the
+        // connection is a network or a queue, so include the
+        // class name in the std::string key
+
+        std::string key = in->config_object().UID() + "@" + in->config_object().class_name();
+
+        if (in->config_object().class_name() == "NetworkConnection") {
+          auto innc = in->cast<dunedaq::confmodel::NetworkConnection>();
+          key += "@" + innc->get_connection_type();
+        }
+
+        if (std::ranges::find(allowed_conns, in->config_object().class_name()) != allowed_conns.end()) {
+          m_incoming_connections[key].push_back(object.UID());
+          m_incoming_connections[key].push_back(module->UID());
+        }
+      }
+
+      for (auto out : module->get_outputs()) {
+
+        std::string key = out->config_object().UID() + "@" + out->config_object().class_name();
+
+        if (out->config_object().class_name() == "NetworkConnection") {
+          auto outnc = out->cast<dunedaq::confmodel::NetworkConnection>();
+          key += "@" + outnc->get_connection_type();
+        }
+
+        if (std::ranges::find(allowed_conns, out->config_object().class_name()) != allowed_conns.end()) {
+          m_outgoing_connections[key].push_back(object.UID());
+          m_outgoing_connections[key].push_back(module->UID());
+        }
+      }
+
+      // Look for DataMoveCallbackConfs
+      auto datareader = module->cast<dunedaq::appmodel::DataReaderModule>();
+      auto datahandler = module->cast<dunedaq::appmodel::DataHandlerModule>();
+
+      if (datareader != nullptr) {
+        for (auto& out : datareader->get_raw_data_callbacks()) {
+          const std::string key = out->config_object().UID() + "@" + out->config_object().class_name();
+          if (std::ranges::find(allowed_conns, out->config_object().class_name()) != allowed_conns.end()) {
+            m_outgoing_connections[key].push_back(object.UID());
+            m_outgoing_connections[key].push_back(module->UID());
           }
+        }
+      }
+      if (datahandler != nullptr) {
+        auto in = datahandler->get_raw_data_callback();
+        if (in != nullptr) {
+          const std::string key = in->config_object().UID() + "@" + in->config_object().class_name();
 
           if (std::ranges::find(allowed_conns, in->config_object().class_name()) != allowed_conns.end()) {
             m_incoming_connections[key].push_back(object.UID());
             m_incoming_connections[key].push_back(module->UID());
           }
         }
+      }
 
-        for (auto out : module->get_outputs()) {
-
-          std::string key = out->config_object().UID() + "@" + out->config_object().class_name();
-
-          if (out->config_object().class_name() == "NetworkConnection") {
-            auto outnc = out->cast<dunedaq::confmodel::NetworkConnection>();
-            key += "@" + outnc->get_connection_type();
-          }
-
-          if (std::ranges::find(allowed_conns, out->config_object().class_name()) != allowed_conns.end()) {
-            m_outgoing_connections[key].push_back(object.UID());
-            m_outgoing_connections[key].push_back(module->UID());
-          }
-        }
-
-        // Look for DataMoveCallbackConfs
-        auto datareader = module->cast<dunedaq::appmodel::DataReaderModule>();
-        auto datahandler = module->cast<dunedaq::appmodel::DataHandlerModule>();
-
-        if (datareader != nullptr) {
-          for (auto& out : datareader->get_raw_data_callbacks()) {
-            const std::string key = out->config_object().UID() + "@" + out->config_object().class_name();
-            if (std::ranges::find(allowed_conns, out->config_object().class_name()) != allowed_conns.end()) {
-              m_outgoing_connections[key].push_back(object.UID());
-              m_outgoing_connections[key].push_back(module->UID());
-            }
-          }
-        }
-        if (datahandler != nullptr) {
-          auto in = datahandler->get_raw_data_callback();
-          if (in != nullptr) {
-            const std::string key = in->config_object().UID() + "@" + in->config_object().class_name();
-
-            if (std::ranges::find(allowed_conns, in->config_object().class_name()) != allowed_conns.end()) {
-              m_incoming_connections[key].push_back(object.UID());
-              m_incoming_connections[key].push_back(module->UID());
-            }
-          }
-        }
-
-        if (std::ranges::find(m_included_classes.at(m_root_object_kind), "Module") !=
-            m_included_classes.at(m_root_object_kind).end()) {
-          find_objects_and_connections(module->config_object());
-          starting_object.child_object_names.push_back(module->UID());
-        }
+      if (std::ranges::find(m_included_classes.at(m_root_object_kind), "Module") !=
+          m_included_classes.at(m_root_object_kind).end()) {
+        find_objects_and_connections(module->config_object());
+        starting_object.child_object_names.push_back(module->UID());
       }
     }
   }
@@ -508,7 +544,8 @@ GraphBuilder::find_objects_and_connections(const ConfigObject& object)
   assert(!m_objects_for_graph.contains(object.UID()));
 
   m_objects_for_graph.insert({ object.UID(), starting_object });
-}
+
+} // NOLINT(readability/fn_size)
 
 void
 GraphBuilder::construct_graph(std::string root_obj_uid)
@@ -532,7 +569,7 @@ GraphBuilder::construct_graph(std::string root_obj_uid)
 
   const std::string& root_obj_class_name = *class_names_view.begin();
 
-  m_root_object_kind = get_object_kind(root_obj_class_name);
+  m_root_object_kind = get_object_kind(root_obj_uid, root_obj_class_name);
 
   calculate_graph(root_obj_uid);
 
@@ -580,8 +617,7 @@ GraphBuilder::construct_graph(std::string root_obj_uid)
       boost::add_edge(possible_sender_object.vertex_in_graph,
                       m_objects_for_graph.at(receiver_info.receiver_label).vertex_in_graph,
                       { receiver_info.connection_name },
-                      m_graph)
-        .first;
+                      m_graph);
     }
   }
 }
@@ -823,30 +859,53 @@ GraphBuilder::write_graph(const std::string& outputfilename) const
     errmsg << "Unable to open requested file \"" << outputfilename << "\" for writing";
     throw daqconf::GeneralGraphToolError(ERS_HERE, errmsg.str());
   }
-}
+} // NOLINT(readability/fn_size)
 
-constexpr GraphBuilder::ObjectKind
-get_object_kind(const std::string& class_name)
+[[nodiscard]] GraphBuilder::ObjectKind
+GraphBuilder::get_object_kind(const std::string& object_name, const std::string& object_class_name) const
 {
 
   using ObjectKind = GraphBuilder::ObjectKind;
 
-  ObjectKind kind = ObjectKind::kSession;
+  {
+    auto obj{ m_confdb->get<dunedaq::confmodel::Session>(object_name) };
 
-  if (class_name.find("Session") != std::string::npos) {
-    kind = ObjectKind::kSession;
-  } else if (class_name.find("Segment") != std::string::npos) {
-    kind = ObjectKind::kSegment;
-  } else if (class_name.find("Application") != std::string::npos) {
-    kind = ObjectKind::kApplication;
-  } else if (class_name.find("Module") != std::string::npos) {
-    kind = ObjectKind::kModule;
-  } else {
-    throw daqconf::GeneralGraphToolError(
-      ERS_HERE, "Unsupported class type \"" + std::string(class_name) + "\"passed to get_object_kind");
+    if (obj) {
+      return ObjectKind::kSession;
+    }
   }
 
-  return kind;
+  {
+    auto obj{ m_confdb->get<dunedaq::confmodel::Segment>(object_name) };
+
+    if (obj) {
+      return ObjectKind::kSegment;
+    }
+  }
+
+  {
+    auto obj{ m_confdb->get<dunedaq::confmodel::Application>(object_name) };
+
+    if (obj) {
+      return ObjectKind::kApplication;
+    }
+  }
+
+  {
+    auto obj{ m_confdb->get<dunedaq::confmodel::DaqModule>(object_name) };
+
+    if (obj) {
+      return ObjectKind::kModule;
+    }
+  }
+
+  // Note, e.g., that "random-tc-generator" doesn't actually derive from dunedaq::confmodel::DaqModule
+  if (object_class_name.find("Module") != std::string::npos) {
+    return ObjectKind::kModule;
+  }
+
+  throw daqconf::GeneralGraphToolError(
+    ERS_HERE, "Object \"" + std::string(object_name) + "\" of unsupported class type passed to get_object_kind");
 }
 
-} // namespace appmodel
+} // namespace daqconf
